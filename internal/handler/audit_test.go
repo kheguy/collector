@@ -27,6 +27,12 @@ func (o *recordingObserver) Notify(_ context.Context, event audit.Event) error {
 	return o.err
 }
 
+type auditObserverFunc func(context.Context, audit.Event) error
+
+func (f auditObserverFunc) Notify(ctx context.Context, event audit.Event) error {
+	return f(ctx, event)
+}
+
 func auditTestRouter(h *MetricsHandler) http.Handler {
 	r := chi.NewRouter()
 	r.Post("/update/{type}/{name}/{value}", h.UpdateHandler)
@@ -74,6 +80,7 @@ func TestWriteHandlersAuditEvent(t *testing.T) {
 			before := time.Now().Unix()
 			auditTestRouter(h).ServeHTTP(w, req)
 			after := time.Now().Unix()
+			require.NoError(t, h.ShutdownAudit(context.Background()))
 
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			require.Len(t, observer.events, 1)
@@ -95,10 +102,91 @@ func TestAuditFailureDoesNotFailUpdate(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	auditTestRouter(h).ServeHTTP(w, req)
+	require.NoError(t, h.ShutdownAudit(context.Background()))
 
 	require.Equal(t, http.StatusOK, w.Code)
 	stored, err := storage.Get(req.Context(), "Frees")
 	require.NoError(t, err)
 	assert.Equal(t, 7, stored)
 	require.Len(t, failed.events, 1)
+}
+
+func TestAuditDoesNotBlockResponseAndWaitsForShutdown(t *testing.T) {
+	started := make(chan context.Context, 1)
+	release := make(chan struct{})
+	observer := auditObserverFunc(func(ctx context.Context, _ audit.Event) error {
+		started <- ctx
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	h := MakeNewMetricsHandler(metricservice.MakeNewMetricsService(repository.NewMemoryStorage()), nil, observer)
+	defer h.cancelAudit()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/update/gauge/Alloc/12.5", nil).WithContext(ctx)
+	w := httptest.NewRecorder()
+	responseDone := make(chan struct{})
+	go func() {
+		auditTestRouter(h).ServeHTTP(w, req)
+		close(responseDone)
+	}()
+
+	select {
+	case <-responseDone:
+		require.Equal(t, http.StatusOK, w.Code)
+	case <-time.After(time.Second):
+		t.Fatal("response waited for audit")
+	}
+	var auditCtx context.Context
+	select {
+	case auditCtx = <-started:
+	case <-time.After(time.Second):
+		t.Fatal("audit did not start")
+	}
+	cancel()
+	require.NoError(t, auditCtx.Err())
+
+	shutdownDone := make(chan error, 1)
+	go func() {
+		shutdownDone <- h.ShutdownAudit(context.Background())
+	}()
+	select {
+	case <-shutdownDone:
+		t.Fatal("shutdown did not wait for audit")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-shutdownDone:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not finish")
+	}
+}
+
+func TestAuditShutdownCancelsPendingEvent(t *testing.T) {
+	started := make(chan struct{})
+	finished := make(chan error, 1)
+	observer := auditObserverFunc(func(ctx context.Context, _ audit.Event) error {
+		close(started)
+		<-ctx.Done()
+		finished <- ctx.Err()
+		return nil
+	})
+	h := MakeNewMetricsHandler(metricservice.MakeNewMetricsService(repository.NewMemoryStorage()), nil, observer)
+	defer h.cancelAudit()
+	req := httptest.NewRequest(http.MethodPost, "/update/gauge/Alloc/12.5", nil)
+	auditTestRouter(h).ServeHTTP(httptest.NewRecorder(), req)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("audit did not start")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, h.ShutdownAudit(ctx), context.Canceled)
+	require.ErrorIs(t, <-finished, context.Canceled)
 }

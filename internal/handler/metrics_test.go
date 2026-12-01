@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -176,9 +177,11 @@ func TestJSONUpdateHandler_GetStoredMetricError(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	handler.JSONUpdateHandler(w, req)
+	require.NoError(t, handler.ShutdownAudit(context.Background()))
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
-	assert.Empty(t, observer.events)
+	require.Len(t, observer.events, 1)
+	assert.Equal(t, []string{"temperature"}, observer.events[0].Metrics)
 }
 
 func TestJSONBatchUpdateHandler_Success(t *testing.T) {

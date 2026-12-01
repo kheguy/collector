@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/kheguy/collector/internal/audit"
@@ -31,9 +32,14 @@ type Renderer interface {
 
 // MetricsHandler обрабатывает HTTP запросы к метрикам
 type MetricsHandler struct {
-	service  Service
-	renderer Renderer
-	audit    *audit.Publisher
+	service     Service
+	renderer    Renderer
+	audit       *audit.Publisher
+	auditCtx    context.Context
+	cancelAudit context.CancelFunc
+	auditWG     sync.WaitGroup
+	auditMu     sync.Mutex
+	auditClosed bool
 }
 
 // MakeNewMetricsHandler создаёт обработчик с сервисом, рендерером и получателями событий аудита
@@ -44,8 +50,26 @@ func MakeNewMetricsHandler(s Service, r Renderer, observers ...audit.Observer) *
 	}
 	if len(observers) > 0 {
 		h.audit = audit.NewPublisher(observers...)
+		h.auditCtx, h.cancelAudit = context.WithCancel(context.Background())
 	}
 	return h
+}
+
+// ShutdownAudit прекращает приём событий и ждёт завершения аудита
+// При отмене ctx прерывает сетевые запросы аудита
+func (h *MetricsHandler) ShutdownAudit(ctx context.Context) error {
+	if h.audit == nil {
+		return nil
+	}
+	h.auditMu.Lock()
+	h.auditClosed = true
+	h.auditMu.Unlock()
+
+	stop := context.AfterFunc(ctx, h.cancelAudit)
+	defer stop()
+	defer h.cancelAudit()
+	h.auditWG.Wait()
+	return ctx.Err()
 }
 
 // ValueHandler обрабатывает GET запрос значения метрики и возвращает его текстом
@@ -134,6 +158,7 @@ func (h *MetricsHandler) JSONUpdateHandler(res http.ResponseWriter, req *http.Re
 		writeServiceError(res, err)
 		return
 	}
+	h.notifyAudit(req, []string{metric.ID})
 
 	stored, err := h.service.GetRawMetric(req.Context(), metric.ID)
 
@@ -147,7 +172,6 @@ func (h *MetricsHandler) JSONUpdateHandler(res http.ResponseWriter, req *http.Re
 		return
 	}
 	metric = makeMetric(metric.ID, metric.MType, stored)
-	h.notifyAudit(req, []string{metric.ID})
 	writeJSON(res, http.StatusOK, metric)
 }
 
@@ -190,9 +214,19 @@ func (h *MetricsHandler) notifyAudit(req *http.Request, names []string) {
 		Metrics:   names,
 		IPAddress: ip,
 	}
-	if err := h.audit.Notify(req.Context(), event); err != nil {
-		log.Printf("Audit error: %v", err)
+	h.auditMu.Lock()
+	if h.auditClosed {
+		h.auditMu.Unlock()
+		return
 	}
+	h.auditWG.Add(1)
+	h.auditMu.Unlock()
+	go func() {
+		defer h.auditWG.Done()
+		if err := h.audit.Notify(h.auditCtx, event); err != nil {
+			log.Printf("Audit error: %v", err)
+		}
+	}()
 }
 
 // JSONValueHandler обрабатывает POST запрос с именем и типом метрики в JSON

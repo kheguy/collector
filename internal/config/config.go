@@ -31,8 +31,6 @@ type ServerConfig struct {
 	AuditURL        string `env:"AUDIT_URL"`
 }
 
-// Разделил так как уже путаница началась
-
 // LoadAgent читает настройки агента из флагов и переменных окружения
 // Переменные окружения имеют приоритет над флагами
 func LoadAgent() (AgentConfig, error) {

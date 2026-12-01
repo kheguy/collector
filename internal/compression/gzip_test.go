@@ -1,4 +1,4 @@
-package agent
+package compression
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ func TestCompress_ResultsAreIndependent(t *testing.T) {
 	compressed := make([][]byte, len(data))
 	for i, body := range data {
 		var err error
-		compressed[i], err = compress([]byte(body))
+		compressed[i], err = Compress([]byte(body))
 		require.NoError(t, err)
 	}
 
@@ -36,7 +36,7 @@ func TestCompress_Parallel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			data := bytes.Repeat([]byte(name), 1000)
-			body, err := compress(data)
+			body, err := Compress(data)
 			require.NoError(t, err)
 			reader, err := gzip.NewReader(bytes.NewReader(body))
 			require.NoError(t, err)

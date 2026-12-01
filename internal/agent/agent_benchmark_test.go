@@ -12,6 +12,7 @@ import (
 	"runtime/pprof"
 	"testing"
 
+	"github.com/kheguy/collector/internal/compression"
 	"github.com/kheguy/collector/internal/handler"
 	"github.com/kheguy/collector/internal/middlewares"
 	models "github.com/kheguy/collector/internal/model"
@@ -118,7 +119,7 @@ func BenchmarkCompress(b *testing.B) {
 	b.ReportAllocs()
 	b.SetBytes(int64(len(data)))
 	for b.Loop() {
-		if _, err := compress(data); err != nil {
+		if _, err := compression.Compress(data); err != nil {
 			b.Fatal(err)
 		}
 	}

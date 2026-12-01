@@ -2,11 +2,9 @@ package agent
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"math/rand/v2"
 	"net/http"
@@ -14,16 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kheguy/collector/internal/compression"
 	models "github.com/kheguy/collector/internal/model"
 	"github.com/kheguy/collector/internal/repository"
 	"github.com/kheguy/collector/internal/signature"
 )
-
-var gzipWriterPool = sync.Pool{
-	New: func() interface{} {
-		return gzip.NewWriter(io.Discard)
-	},
-}
 
 // Agent собирает метрики и отправляет их на сервер пакетами
 type Agent struct {
@@ -166,7 +159,7 @@ func (a *Agent) sendMetricsBatch(ctx context.Context, metrics map[string]interfa
 	if err != nil {
 		return err
 	}
-	compressedBody, err := compress(body)
+	compressedBody, err := compression.Compress(body)
 	if err != nil {
 		return err
 	}
@@ -199,23 +192,6 @@ func (a *Agent) sendMetricsBatch(ctx context.Context, metrics map[string]interfa
 	}
 
 	return nil
-}
-
-func compress(data []byte) ([]byte, error) {
-	var buffer bytes.Buffer
-	writer := gzipWriterPool.Get().(*gzip.Writer)
-	writer.Reset(&buffer)
-	defer func() {
-		writer.Reset(io.Discard)
-		gzipWriterPool.Put(writer)
-	}()
-	if _, err := writer.Write(data); err != nil {
-		return nil, err
-	}
-	if err := writer.Close(); err != nil {
-		return nil, err
-	}
-	return buffer.Bytes(), nil
 }
 
 func (a *Agent) collectMetrics(ctx context.Context) error {

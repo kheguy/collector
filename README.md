@@ -43,32 +43,34 @@ git fetch template && git checkout template/v2 .github
 - **Hexagonal Architecture**
 - **Layered Architecture**
 
-## Bench 
+## Bench
+
+В базовом профиле большая часть аллокаций приходилась на создание gzip.Writer при отправке метрик и сжатии ответа сервера. Теперь компрессоры переиспользуются через общий пул, в SetBatch убран временный срез, GetAll сразу выделяет карту нужного размера. При одинаковой нагрузке из 1k отправок суммарный объём аллокаций уменьшился с 1608.83 до 63.05, это где-то 95%
 
 ```text
 File: agent.test
 Type: alloc_space
 Time: Nov 27, 2026 at 2:08am (PST)
-Showing nodes accounting for -1566426.84kB, 95.08% of 1647438.22kB total
-Dropped 99 nodes (cum <= 8237.19kB)
+Showing nodes accounting for -1567243.48kB, 95.13% of 1647438.22kB total
+Dropped 100 nodes (cum <= 8237.19kB)
       flat  flat%   sum%        cum   cum%
--1294704kB 78.59% 78.59% -1574174.25kB 95.55%  compress/flate.NewWriter (inline)
- -271728kB 16.49% 95.08%  -271728kB 16.49%  compress/flate.(*compressor).initDeflate (inline)
-    5.16kB 0.00031% 95.08% -787979.51kB 47.83%  github.com/kheguy/collector/internal/agent.(*RetryClient).Do
-         0     0% 95.08% -279470.25kB 16.96%  compress/flate.(*compressor).init
-         0     0% 95.08% -793830.38kB 48.19%  compress/gzip.(*Writer).Close
-         0     0% 95.08% -1574174.25kB 95.55%  compress/gzip.(*Writer).Write
-         0     0% 95.08% -1582095.05kB 96.03%  github.com/kheguy/collector/internal/agent.(*Agent).sendMetricsBatch
-         0     0% 95.08% -787984.66kB 47.83%  github.com/kheguy/collector/internal/agent.(*RetryClient).Do.func1
-         0     0% 95.08% -1582095.05kB 96.03%  github.com/kheguy/collector/internal/agent.BenchmarkAgent_Report
-         0     0% 95.08% -787935.43kB 47.83%  github.com/kheguy/collector/internal/agent.BenchmarkAgent_Report.WithGzip.func1
-         0     0% 95.08% -787984.66kB 47.83%  github.com/kheguy/collector/internal/agent.benchmarkReportClient.Do
-         0     0% 95.08% -793982.83kB 48.19%  github.com/kheguy/collector/internal/agent.compress
-         0     0% 95.08% -787984.66kB 47.83%  github.com/kheguy/collector/internal/agent.sendRequest (inline)
-         0     0% 95.08% -787087.12kB 47.78%  github.com/kheguy/collector/internal/middlewares.(*gzipResponseWriter).Close
-         0     0% 95.08% -787984.66kB 47.83%  github.com/kheguy/collector/internal/retry.Do
-         0     0% 95.08% -787984.66kB 47.83%  github.com/kheguy/collector/internal/retry.do
-         0     0% 95.08% -787935.43kB 47.83%  net/http.HandlerFunc.ServeHTTP
-         0     0% 95.08% -1582095.05kB 96.03%  testing.(*B).run1.func1
-         0     0% 95.08% -1582095.05kB 96.03%  testing.(*B).runN
+-1295352kB 78.63% 78.63% -1574962.12kB 95.60%  compress/flate.NewWriter (inline)
+ -271864kB 16.50% 95.13%  -271864kB 16.50%  compress/flate.(*compressor).initDeflate (inline)
+  -46.88kB 0.0028% 95.13% -795640.62kB 48.30%  github.com/kheguy/collector/internal/agent.compress
+   15.62kB 0.00095% 95.13% -788716.09kB 47.88%  github.com/kheguy/collector/internal/agent.BenchmarkAgent_Report.WithGzip.func1
+    3.75kB 0.00023% 95.13% -788759.06kB 47.88%  github.com/kheguy/collector/internal/agent.(*RetryClient).Do
+    0.02kB 9.5e-07% 95.13% -1582871.37kB 96.08%  github.com/kheguy/collector/internal/agent.(*Agent).sendMetricsBatch
+         0     0% 95.13% -279610.12kB 16.97%  compress/flate.(*compressor).init
+         0     0% 95.13% -794618.25kB 48.23%  compress/gzip.(*Writer).Close
+         0     0% 95.13% -1574962.12kB 95.60%  compress/gzip.(*Writer).Write
+         0     0% 95.13% -788762.81kB 47.88%  github.com/kheguy/collector/internal/agent.(*RetryClient).Do.func1
+         0     0% 95.13% -1582871.32kB 96.08%  github.com/kheguy/collector/internal/agent.BenchmarkAgent_Report
+         0     0% 95.13% -788762.81kB 47.88%  github.com/kheguy/collector/internal/agent.benchmarkReportClient.Do
+         0     0% 95.13% -788762.81kB 47.88%  github.com/kheguy/collector/internal/agent.sendRequest (inline)
+         0     0% 95.13% -787874.87kB 47.82%  github.com/kheguy/collector/internal/middlewares.(*gzipResponseWriter).Close
+         0     0% 95.13% -788762.81kB 47.88%  github.com/kheguy/collector/internal/retry.Do
+         0     0% 95.13% -788762.81kB 47.88%  github.com/kheguy/collector/internal/retry.do
+         0     0% 95.13% -788716.09kB 47.88%  net/http.HandlerFunc.ServeHTTP
+         0     0% 95.13% -1582871.32kB 96.08%  testing.(*B).run1.func1
+         0     0% 95.13% -1582871.32kB 96.08%  testing.(*B).runN
 ```

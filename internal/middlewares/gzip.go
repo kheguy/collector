@@ -5,18 +5,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
-)
 
-var gzipWriterPool = sync.Pool{
-	New: func() interface{} {
-		return gzip.NewWriter(io.Discard)
-	},
-}
+	"github.com/kheguy/collector/internal/compression"
+)
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	gzipWriter  *gzip.Writer
+	gzipWriter  io.WriteCloser
 	wroteHeader bool
 }
 
@@ -28,8 +23,7 @@ func (w *gzipResponseWriter) WriteHeader(statusCode int) {
 	contentType := w.Header().Get("Content-Type")
 	if strings.Contains(contentType, "application/json") || strings.Contains(contentType, "text/html") {
 		w.Header().Set("Content-Encoding", "gzip")
-		w.gzipWriter = gzipWriterPool.Get().(*gzip.Writer)
-		w.gzipWriter.Reset(w.ResponseWriter)
+		w.gzipWriter = compression.NewWriter(w.ResponseWriter)
 	}
 	w.ResponseWriter.WriteHeader(statusCode)
 }
@@ -49,8 +43,6 @@ func (w *gzipResponseWriter) Close() error {
 		return nil
 	}
 	err := w.gzipWriter.Close()
-	w.gzipWriter.Reset(io.Discard)
-	gzipWriterPool.Put(w.gzipWriter)
 	w.gzipWriter = nil
 	return err
 }

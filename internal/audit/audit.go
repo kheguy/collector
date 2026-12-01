@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"errors"
+	"sync"
 )
 
 // Event содержит время обновления метрик, их имена и IP адрес отправителя
@@ -28,11 +29,17 @@ func NewPublisher(observers ...Observer) *Publisher {
 	return &Publisher{observers: append([]Observer(nil), observers...)}
 }
 
-// Notify отправляет событие всем получателям и объединяет их ошибки
+// Notify параллельно отправляет событие всем получателям и объединяет их ошибки
 func (p *Publisher) Notify(ctx context.Context, event Event) error {
-	var err error
-	for _, observer := range p.observers {
-		err = errors.Join(err, observer.Notify(ctx, event))
+	errs := make([]error, len(p.observers))
+	var wg sync.WaitGroup
+	for i, observer := range p.observers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = observer.Notify(ctx, event)
+		}()
 	}
-	return err
+	wg.Wait()
+	return errors.Join(errs...)
 }

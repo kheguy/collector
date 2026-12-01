@@ -3,9 +3,14 @@ package audit
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,15 +36,68 @@ func TestHTTPObserver_PostsEvent(t *testing.T) {
 	assert.JSONEq(t, `{"ts":12345678,"metrics":["Alloc","Frees"],"ip_address":"192.168.0.42"}`, <-received)
 }
 
-func TestHTTPObserver_ReceiverError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
-	observer, err := NewHTTPObserver(server.URL)
+func TestHTTPObserver_RetriesNetworkError(t *testing.T) {
+	observer, err := NewHTTPObserver("http://receiver/audit")
 	require.NoError(t, err)
+	var bodies []string
+	observer.client.Transport = auditRoundTripper(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		body, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		bodies = append(bodies, string(body))
+		if len(bodies) == 1 {
+			return nil, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})
 
-	assert.Error(t, observer.Notify(context.Background(), Event{}))
+	require.NoError(t, observer.Notify(context.Background(), Event{Metrics: []string{"Alloc"}}))
+	require.Len(t, bodies, 2)
+	assert.JSONEq(t, `{"ts":0,"metrics":["Alloc"],"ip_address":""}`, bodies[0])
+	assert.Equal(t, bodies[0], bodies[1])
+}
+
+func TestHTTPObserver_DoesNotRetry(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		err    error
+		body   io.Reader
+	}{
+		{name: "redirect", status: http.StatusFound},
+		{name: "client error", status: http.StatusBadRequest},
+		{name: "server error", status: http.StatusInternalServerError},
+		{name: "canceled", err: context.Canceled},
+		{name: "deadline", err: context.DeadlineExceeded},
+		{name: "network timeout", err: &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}},
+		{name: "response read error", status: http.StatusOK, body: iotest.ErrReader(io.ErrUnexpectedEOF)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			observer, err := NewHTTPObserver("http://receiver/audit")
+			require.NoError(t, err)
+			attempts := 0
+			observer.client.Transport = auditRoundTripper(func(req *http.Request) (*http.Response, error) {
+				req.Body.Close()
+				attempts++
+				if tt.err != nil {
+					return nil, tt.err
+				}
+				body := tt.body
+				if body == nil {
+					body = strings.NewReader("")
+				}
+				return &http.Response{StatusCode: tt.status, Body: io.NopCloser(body)}, nil
+			})
+
+			err = observer.Notify(context.Background(), Event{})
+			require.Error(t, err)
+			if tt.err != nil {
+				assert.ErrorIs(t, err, tt.err)
+			}
+			assert.Equal(t, 1, attempts)
+		})
+	}
 }
 
 func TestHTTPObserver_CanceledRequest(t *testing.T) {
@@ -76,4 +134,10 @@ func TestNewHTTPObserver_InvalidURL(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+type auditRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f auditRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
