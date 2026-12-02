@@ -2,7 +2,6 @@ package agent
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,11 +12,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kheguy/collector/internal/compression"
 	models "github.com/kheguy/collector/internal/model"
 	"github.com/kheguy/collector/internal/repository"
 	"github.com/kheguy/collector/internal/signature"
 )
 
+// Agent собирает метрики и отправляет их на сервер пакетами
 type Agent struct {
 	storage    *repository.MemoryStorage
 	url        string
@@ -26,6 +27,7 @@ type Agent struct {
 	system     SystemMetrics
 }
 
+// NewAgent создаёт агента для отправки метрик на указанный сервер
 func NewAgent(storage *repository.MemoryStorage, url string, httpClient HTTPClient, key string) *Agent {
 	return &Agent{
 		storage:    storage,
@@ -36,6 +38,8 @@ func NewAgent(storage *repository.MemoryStorage, url string, httpClient HTTPClie
 	}
 }
 
+// Run запускает сбор и отправку метрик до отмены ctx
+// rateLimit задаёт число обработчиков отправки, значения меньше единицы заменяются на 1
 func (a *Agent) Run(ctx context.Context, pollInterval time.Duration, reportInterval time.Duration, rateLimit int) {
 	if rateLimit < 1 {
 		rateLimit = 1
@@ -155,7 +159,7 @@ func (a *Agent) sendMetricsBatch(ctx context.Context, metrics map[string]interfa
 	if err != nil {
 		return err
 	}
-	compressedBody, err := compress(body)
+	compressedBody, err := compression.Compress(body)
 	if err != nil {
 		return err
 	}
@@ -188,18 +192,6 @@ func (a *Agent) sendMetricsBatch(ctx context.Context, metrics map[string]interfa
 	}
 
 	return nil
-}
-
-func compress(data []byte) ([]byte, error) {
-	var buffer bytes.Buffer
-	writer := gzip.NewWriter(&buffer)
-	if _, err := writer.Write(data); err != nil {
-		return nil, err
-	}
-	if err := writer.Close(); err != nil {
-		return nil, err
-	}
-	return buffer.Bytes(), nil
 }
 
 func (a *Agent) collectMetrics(ctx context.Context) error {

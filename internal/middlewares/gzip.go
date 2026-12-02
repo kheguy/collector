@@ -2,13 +2,16 @@ package middlewares
 
 import (
 	"compress/gzip"
+	"io"
 	"net/http"
 	"strings"
+
+	"github.com/kheguy/collector/internal/compression"
 )
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	gzipWriter  *gzip.Writer
+	gzipWriter  io.WriteCloser
 	wroteHeader bool
 }
 
@@ -20,7 +23,7 @@ func (w *gzipResponseWriter) WriteHeader(statusCode int) {
 	contentType := w.Header().Get("Content-Type")
 	if strings.Contains(contentType, "application/json") || strings.Contains(contentType, "text/html") {
 		w.Header().Set("Content-Encoding", "gzip")
-		w.gzipWriter = gzip.NewWriter(w.ResponseWriter)
+		w.gzipWriter = compression.NewWriter(w.ResponseWriter)
 	}
 	w.ResponseWriter.WriteHeader(statusCode)
 }
@@ -39,9 +42,12 @@ func (w *gzipResponseWriter) Close() error {
 	if w.gzipWriter == nil {
 		return nil
 	}
-	return w.gzipWriter.Close()
+	err := w.gzipWriter.Close()
+	w.gzipWriter = nil
+	return err
 }
 
+// WithGzip распаковывает запросы gzip и сжимает ответы JSON и HTML, если клиент поддерживает gzip
 func WithGzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.Header.Get("Content-Encoding"), "gzip") {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/kheguy/collector/internal/audit"
 	"github.com/kheguy/collector/internal/config"
 	"github.com/kheguy/collector/internal/database"
 	"github.com/kheguy/collector/internal/handler"
@@ -108,7 +109,24 @@ func main() {
 
 	metricsService := service.MakeNewMetricsService(storage)
 
-	metricsHandler := handler.MakeNewMetricsHandler(metricsService, renderer)
+	var observers []audit.Observer
+	if cfg.AuditFile != "" {
+		fileObserver, err := audit.NewFileObserver(cfg.AuditFile)
+		if err != nil {
+			log.Fatal("Audit file initialization error: ", err)
+		}
+		defer fileObserver.Close()
+		observers = append(observers, fileObserver)
+	}
+	if cfg.AuditURL != "" {
+		httpObserver, err := audit.NewHTTPObserver(cfg.AuditURL)
+		if err != nil {
+			log.Fatal("Audit URL initialization error: ", err)
+		}
+		observers = append(observers, httpObserver)
+	}
+
+	metricsHandler := handler.MakeNewMetricsHandler(metricsService, renderer, observers...)
 
 	r.Post(`/update/{type}/{name}/{value}`, metricsHandler.UpdateHandler)
 	r.Post(`/update`, metricsHandler.JSONUpdateHandler)
@@ -139,13 +157,25 @@ func main() {
 	select {
 	case serverErr = <-serverErrors:
 	case <-signalCtx.Done():
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			log.Printf("Server shutdown error: %v", err)
+	}
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Server shutdown error: %v", err)
+		if err := server.Close(); err != nil {
+			log.Printf("Server close error: %v", err)
 		}
-		cancelShutdown()
+	}
+	cancelShutdown()
+	if serverErr == nil {
 		serverErr = <-serverErrors
 	}
+
+	auditCtx, cancelAudit := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := metricsHandler.ShutdownAudit(auditCtx); err != nil {
+		log.Printf("Audit shutdown error: %v", err)
+	}
+	cancelAudit()
 
 	cancelSave()
 	saveWG.Wait()
