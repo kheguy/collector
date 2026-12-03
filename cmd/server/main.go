@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os/signal"
@@ -23,15 +24,23 @@ import (
 )
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context) error {
 	cfg, cfgErr := config.LoadServer()
 
 	if cfgErr != nil {
-		log.Fatal("Config loading error: ", cfgErr)
+		return fmt.Errorf("config loading error: %w", cfgErr)
 	}
 
 	renderer, tempErr := templates.MakeNewTemplateRenderer()
 	if tempErr != nil {
-		log.Fatal("Template loading error: ", tempErr)
+		return fmt.Errorf("template loading error: %w", tempErr)
 	}
 
 	r := chi.NewRouter()
@@ -41,12 +50,16 @@ func main() {
 
 	var cancelSave context.CancelFunc = func() {}
 	var saveWG sync.WaitGroup
+	defer func() {
+		cancelSave()
+		saveWG.Wait()
+	}()
 	var storage service.Storage
 	var pinger handler.Pinger
 	if cfg.DBAddress != "" {
 		dbClient, err := database.NewClient(context.Background(), cfg.DBAddress)
 		if err != nil {
-			log.Fatal("Database initialization error: ", err)
+			return fmt.Errorf("database initialization error: %w", err)
 		}
 		defer dbClient.Close()
 
@@ -65,7 +78,7 @@ func main() {
 		if cfg.Restore {
 			restoredData, err := fileProccessor.Restore()
 			if err != nil {
-				log.Fatal("Metrics restore error: ", err)
+				return fmt.Errorf("metrics restore error: %w", err)
 			}
 			storage.SetAll(context.Background(), restoredData)
 		}
@@ -113,7 +126,7 @@ func main() {
 	if cfg.AuditFile != "" {
 		fileObserver, err := audit.NewFileObserver(cfg.AuditFile)
 		if err != nil {
-			log.Fatal("Audit file initialization error: ", err)
+			return fmt.Errorf("audit file initialization error: %w", err)
 		}
 		defer fileObserver.Close()
 		observers = append(observers, fileObserver)
@@ -121,7 +134,7 @@ func main() {
 	if cfg.AuditURL != "" {
 		httpObserver, err := audit.NewHTTPObserver(cfg.AuditURL)
 		if err != nil {
-			log.Fatal("Audit URL initialization error: ", err)
+			return fmt.Errorf("audit URL initialization error: %w", err)
 		}
 		observers = append(observers, httpObserver)
 	}
@@ -150,13 +163,10 @@ func main() {
 		serverErrors <- server.ListenAndServe()
 	}()
 
-	signalCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	var serverErr error
 	select {
 	case serverErr = <-serverErrors:
-	case <-signalCtx.Done():
+	case <-ctx.Done():
 	}
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
@@ -177,10 +187,8 @@ func main() {
 	}
 	cancelAudit()
 
-	cancelSave()
-	saveWG.Wait()
-
 	if serverErr != nil && !errors.Is(serverErr, http.ErrServerClosed) {
-		log.Fatal(serverErr)
+		return serverErr
 	}
+	return nil
 }
