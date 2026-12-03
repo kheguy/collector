@@ -157,6 +157,37 @@ func TestJSONUpdateHandler_GaugeSuccess(t *testing.T) {
 	assert.Equal(t, 12.5, *got.Value)
 }
 
+func TestJSONUpdateHandler_Errors(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		serviceErr error
+		status     int
+	}{
+		{name: "invalid JSON", body: `{"id":`, status: http.StatusBadRequest},
+		{name: "missing gauge value", body: `{"id":"temperature","type":"gauge"}`, status: http.StatusBadRequest},
+		{name: "missing counter delta", body: `{"id":"requests","type":"counter"}`, status: http.StatusBadRequest},
+		{name: "unknown type", body: `{"id":"temperature","type":"unknown","value":12.5}`, status: http.StatusBadRequest},
+		{name: "missing id", body: `{"type":"gauge","value":12.5}`, status: http.StatusBadRequest},
+		{name: "save error", body: `{"id":"temperature","type":"gauge","value":12.5}`, serviceErr: assert.AnError, status: http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/update/", strings.NewReader(tt.body))
+			serviceMock := mocks.NewMockService(t)
+			if tt.serviceErr != nil {
+				serviceMock.EXPECT().UpdateMetrics(req.Context(), "temperature", models.Gauge, "12.5").Return(tt.serviceErr).Once()
+			}
+			handler := MakeNewMetricsHandler(serviceMock, mocks.NewMockRenderer(t))
+			w := httptest.NewRecorder()
+
+			handler.JSONUpdateHandler(w, req)
+
+			assert.Equal(t, tt.status, w.Code)
+		})
+	}
+}
+
 func TestJSONUpdateHandler_GetStoredMetricError(t *testing.T) {
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -278,6 +309,35 @@ func TestJSONValueHandler_NotFound(t *testing.T) {
 	handler.JSONValueHandler(w, req)
 
 	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestJSONValueHandler_Errors(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		serviceErr error
+		status     int
+	}{
+		{name: "invalid JSON", body: `{"id":`, status: http.StatusBadRequest},
+		{name: "missing id", body: `{"type":"gauge"}`, status: http.StatusBadRequest},
+		{name: "unknown type", body: `{"id":"temperature","type":"unknown"}`, status: http.StatusBadRequest},
+		{name: "read error", body: `{"id":"temperature","type":"gauge"}`, serviceErr: assert.AnError, status: http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/value/", strings.NewReader(tt.body))
+			serviceMock := mocks.NewMockService(t)
+			if tt.serviceErr != nil {
+				serviceMock.EXPECT().GetRawMetric(req.Context(), "temperature").Return(nil, tt.serviceErr).Once()
+			}
+			handler := MakeNewMetricsHandler(serviceMock, mocks.NewMockRenderer(t))
+			w := httptest.NewRecorder()
+
+			handler.JSONValueHandler(w, req)
+
+			assert.Equal(t, tt.status, w.Code)
+		})
+	}
 }
 
 func TestHTMLListHandler(t *testing.T) {
