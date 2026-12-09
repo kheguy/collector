@@ -23,20 +23,11 @@ import (
 	"github.com/kheguy/collector/internal/templates"
 )
 
-var buildVersion string
-var buildDate string
-var buildCommit string
+var buildVersion string = "N/A"
+var buildDate string = "N/A"
+var buildCommit string = "N/A"
 
 func main() {
-	if buildVersion == "" {
-		buildVersion = "N/A"
-	}
-	if buildDate == "" {
-		buildDate = "N/A"
-	}
-	if buildCommit == "" {
-		buildCommit = "N/A"
-	}
 	fmt.Printf("Build version: %s\nBuild date: %s\nBuild commit: %s\n", buildVersion, buildDate, buildCommit)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -95,7 +86,9 @@ func run(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("metrics restore error: %w", err)
 			}
-			storage.SetAll(context.Background(), restoredData)
+			if err := storage.SetAll(context.Background(), restoredData); err != nil {
+				return fmt.Errorf("metrics restore error: %w", err)
+			}
 		}
 
 		saveCtx, cancel := context.WithCancel(context.Background())
@@ -185,22 +178,22 @@ func run(ctx context.Context) error {
 	}
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShutdown()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("Server shutdown error: %v", err)
 		if err := server.Close(); err != nil {
 			log.Printf("Server close error: %v", err)
 		}
 	}
-	cancelShutdown()
 	if serverErr == nil {
 		serverErr = <-serverErrors
 	}
 
 	auditCtx, cancelAudit := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelAudit()
 	if err := metricsHandler.ShutdownAudit(auditCtx); err != nil {
 		log.Printf("Audit shutdown error: %v", err)
 	}
-	cancelAudit()
 
 	if serverErr != nil && !errors.Is(serverErr, http.ErrServerClosed) {
 		return serverErr

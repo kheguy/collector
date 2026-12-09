@@ -24,6 +24,12 @@ func TestPoolCreateAndReset(t *testing.T) {
 	require.Zero(t, object.value)
 }
 
+func TestPoolNilFactory(t *testing.T) {
+	p := New[*testObject](nil)
+	require.Nil(t, p.Get())
+	require.Nil(t, New[resetter](nil).Get())
+}
+
 func TestPoolParallel(t *testing.T) {
 	p := New(func() *testObject { return &testObject{} })
 	for i := range 8 {
