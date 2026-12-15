@@ -24,27 +24,72 @@ func (r *batchResultsStub) Close() error {
 	return r.err
 }
 
-type batchTxStub struct {
+type transactionStub struct {
 	pgx.Tx
+	executor   commandExecutor
 	batch      *pgx.Batch
 	results    pgx.BatchResults
 	committed  bool
 	rolledBack bool
 }
 
-func (tx *batchTxStub) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
+func (tx *transactionStub) Exec(ctx context.Context, query string, args ...any) (pgconn.CommandTag, error) {
+	return tx.executor.Exec(ctx, query, args...)
+}
+
+func (tx *transactionStub) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
 	tx.batch = batch
 	return tx.results
 }
 
-func (tx *batchTxStub) Commit(context.Context) error {
+func (tx *transactionStub) Commit(context.Context) error {
 	tx.committed = true
 	return nil
 }
 
-func (tx *batchTxStub) Rollback(context.Context) error {
+func (tx *transactionStub) Rollback(context.Context) error {
 	tx.rolledBack = true
 	return nil
+}
+
+type metricRow struct {
+	name  string
+	mType string
+	delta pgtype.Int8
+	value pgtype.Float8
+}
+
+type metricRowsStub struct {
+	pgx.Rows
+	rows   []metricRow
+	index  int
+	err    error
+	closed bool
+}
+
+func (r *metricRowsStub) Next() bool {
+	if r.index == len(r.rows) {
+		return false
+	}
+	r.index++
+	return true
+}
+
+func (r *metricRowsStub) Scan(dest ...any) error {
+	row := r.rows[r.index-1]
+	*dest[0].(*string) = row.name
+	*dest[1].(*string) = row.mType
+	*dest[2].(*pgtype.Int8) = row.delta
+	*dest[3].(*pgtype.Float8) = row.value
+	return nil
+}
+
+func (r *metricRowsStub) Err() error {
+	return r.err
+}
+
+func (r *metricRowsStub) Close() {
+	r.closed = true
 }
 
 func TestDBStorage_Get(t *testing.T) {
@@ -171,11 +216,49 @@ func TestDBStorage_GetAll_ReturnsQueryError(t *testing.T) {
 	assert.ErrorIs(t, err, assert.AnError)
 }
 
+func TestDBStorage_GetAll(t *testing.T) {
+	ctx := context.Background()
+	rows := &metricRowsStub{rows: []metricRow{
+		{name: "temperature", mType: models.Gauge, value: pgtype.Float8{Float64: 12.5, Valid: true}},
+		{name: "requests", mType: models.Counter, delta: pgtype.Int8{Int64: 7, Valid: true}},
+	}}
+	pool := mocks.NewMockDBPool(t)
+	pool.EXPECT().
+		Query(ctx, "SELECT name, mtype, delta, value FROM metrics").
+		Return(rows, nil).
+		Once()
+
+	metrics, err := NewDBStorage(pool).GetAll(ctx)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"temperature": 12.5, "requests": 7}, metrics)
+	assert.True(t, rows.closed)
+}
+
+func TestDBStorage_GetAll_DiscardsPartialResultOnReadError(t *testing.T) {
+	ctx := context.Background()
+	rows := &metricRowsStub{
+		rows: []metricRow{{name: "temperature", mType: models.Gauge, value: pgtype.Float8{Float64: 12.5, Valid: true}}},
+		err:  assert.AnError,
+	}
+	pool := mocks.NewMockDBPool(t)
+	pool.EXPECT().
+		Query(ctx, "SELECT name, mtype, delta, value FROM metrics").
+		Return(rows, nil).
+		Once()
+
+	metrics, err := NewDBStorage(pool).GetAll(ctx)
+
+	assert.ErrorIs(t, err, assert.AnError)
+	assert.Nil(t, metrics)
+	assert.True(t, rows.closed)
+}
+
 func TestDBStorage_SetBatch_UsesBatchAndPreservesDuplicates(t *testing.T) {
 	ctx := context.Background()
 	pool := mocks.NewMockDBPool(t)
 	results := &batchResultsStub{}
-	tx := &batchTxStub{results: results}
+	tx := &transactionStub{results: results}
 	pool.EXPECT().Begin(ctx).Return(tx, nil).Once()
 
 	firstGauge, lastGauge := 12.5, 15.5
@@ -198,6 +281,48 @@ func TestDBStorage_SetBatch_UsesBatchAndPreservesDuplicates(t *testing.T) {
 	assert.Equal(t, []interface{}{"requests", models.Counter, secondDelta}, tx.batch.QueuedQueries[3].Arguments)
 	assert.True(t, tx.committed)
 	assert.True(t, tx.rolledBack)
+}
+
+func TestDBStorage_SetAll_ReplacesMetricsInTransaction(t *testing.T) {
+	ctx := context.Background()
+	executor := mocks.NewMockDBPool(t)
+	tx := &transactionStub{executor: executor}
+	pool := mocks.NewMockDBPool(t)
+	pool.EXPECT().Begin(ctx).Return(tx, nil).Once()
+	deleted := executor.EXPECT().Exec(ctx, "DELETE FROM metrics").Return(pgconn.CommandTag{}, nil).Once()
+	insertQuery := "INSERT INTO metrics (name, mtype, delta, value) VALUES ($1, $2, $3, $4)"
+	executor.EXPECT().
+		Exec(ctx, insertQuery, "temperature", models.Gauge, nil, 12.5).
+		Return(pgconn.CommandTag{}, nil).
+		Once().NotBefore(deleted)
+	executor.EXPECT().
+		Exec(ctx, insertQuery, "requests", models.Counter, int64(7), nil).
+		Return(pgconn.CommandTag{}, nil).
+		Once().NotBefore(deleted)
+
+	err := NewDBStorage(pool).SetAll(ctx, map[string]interface{}{"temperature": 12.5, "requests": 7})
+
+	require.NoError(t, err)
+	assert.True(t, tx.committed)
+}
+
+func TestDBStorage_SetAll_RollsBackOnInsertError(t *testing.T) {
+	ctx := context.Background()
+	executor := mocks.NewMockDBPool(t)
+	tx := &transactionStub{executor: executor}
+	pool := mocks.NewMockDBPool(t)
+	pool.EXPECT().Begin(ctx).Return(tx, nil).Once()
+	deleted := executor.EXPECT().Exec(ctx, "DELETE FROM metrics").Return(pgconn.CommandTag{}, nil).Once()
+	executor.EXPECT().
+		Exec(ctx, "INSERT INTO metrics (name, mtype, delta, value) VALUES ($1, $2, $3, $4)", "temperature", models.Gauge, nil, 12.5).
+		Return(pgconn.CommandTag{}, assert.AnError).
+		Once().NotBefore(deleted)
+
+	err := NewDBStorage(pool).SetAll(ctx, map[string]interface{}{"temperature": 12.5})
+
+	assert.ErrorIs(t, err, assert.AnError)
+	assert.True(t, tx.rolledBack)
+	assert.False(t, tx.committed)
 }
 
 func TestDBStorage_Clear(t *testing.T) {

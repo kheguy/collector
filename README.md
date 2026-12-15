@@ -31,6 +31,18 @@ git fetch template && git checkout template/v2 .github
 
 Подробнее про локальный и автоматический запуск читайте в [README автотестов](https://github.com/Yandex-Practicum/go-autotests).
 
+## Сборка
+
+Версию, дату и коммит можно передать при сборке через -ldflags
+
+```bash
+build_flags="-X main.buildVersion=v1.0.0 -X main.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.buildCommit=$(git rev-parse --short HEAD)"
+go build -ldflags "$build_flags" -o cmd/server/server ./cmd/server
+go build -ldflags "$build_flags" -o cmd/agent/agent ./cmd/agent
+```
+
+При запуске сервер и агент выводят эти значения, без флагов будет not available
+
 ## Структура проекта
 
 Приведённая в этом репозитории структура проекта является рекомендуемой, но не обязательной.
