@@ -12,6 +12,7 @@ import (
 
 	"github.com/kheguy/collector/internal/agent"
 	"github.com/kheguy/collector/internal/config"
+	"github.com/kheguy/collector/internal/encryption"
 	"github.com/kheguy/collector/internal/repository"
 )
 
@@ -28,6 +29,11 @@ func main() {
 		log.Fatal("Config loading error: ", cfgErr)
 	}
 
+	publicKey, err := encryption.LoadPublicKey(cfg.CryptoKey)
+	if err != nil {
+		log.Fatal("Public key loading error: ", err)
+	}
+
 	storage := repository.NewMemoryStorage()
 
 	addressWithProtocol := cfg.Address
@@ -36,7 +42,7 @@ func main() {
 		addressWithProtocol = "http://" + addressWithProtocol
 	}
 
-	metricsAgent := agent.NewAgent(storage, addressWithProtocol, http.DefaultClient, cfg.Key)
+	metricsAgent := agent.NewAgent(storage, addressWithProtocol, http.DefaultClient, cfg.Key, publicKey)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

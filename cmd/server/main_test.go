@@ -31,7 +31,7 @@ func TestRunRestoresAndSavesMetrics(t *testing.T) {
 	require.NoError(t, file.Save(map[string]interface{}{"temperature": 12.5}))
 	for key, value := range map[string]string{
 		"ADDRESS": address, "STORE_INTERVAL": "1", "RESTORE": "true",
-		"FILE_STORAGE_PATH": metricsPath, "DATABASE_DSN": "", "KEY": "",
+		"FILE_STORAGE_PATH": metricsPath, "DATABASE_DSN": "", "KEY": "", "CRYPTO_KEY": "",
 		"AUDIT_FILE": auditPath, "AUDIT_URL": "",
 	} {
 		t.Setenv(key, value)

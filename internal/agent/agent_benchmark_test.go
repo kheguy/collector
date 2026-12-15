@@ -77,7 +77,7 @@ func BenchmarkAgent_Report(b *testing.B) {
 	client := benchmarkReportClient{
 		handler: middlewares.WithGzip(http.HandlerFunc(metricsHandler.JSONBatchUpdateHandler)),
 	}
-	agent := NewAgent(repository.NewMemoryStorage(), testAgentURL, client, "")
+	agent := NewAgent(repository.NewMemoryStorage(), testAgentURL, client, "", nil)
 	metrics := benchmarkAgentMetrics()
 	ctx := context.Background()
 	b.ReportAllocs()

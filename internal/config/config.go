@@ -15,6 +15,7 @@ type AgentConfig struct {
 	ReportInterval int    `env:"REPORT_INTERVAL"`
 	PollInterval   int    `env:"POLL_INTERVAL"`
 	Key            string `env:"KEY"`
+	CryptoKey      string `env:"CRYPTO_KEY"`
 	RateLimit      int    `env:"RATE_LIMIT"`
 }
 
@@ -27,6 +28,7 @@ type ServerConfig struct {
 	Restore         bool   `env:"RESTORE"`
 	DBAddress       string `env:"DATABASE_DSN"`
 	Key             string `env:"KEY"`
+	CryptoKey       string `env:"CRYPTO_KEY"`
 	AuditFile       string `env:"AUDIT_FILE"`
 	AuditURL        string `env:"AUDIT_URL"`
 }
@@ -46,6 +48,7 @@ func LoadAgent() (AgentConfig, error) {
 	flags.IntVar(&cfg.ReportInterval, "r", cfg.ReportInterval, "Report interval")
 	flags.IntVar(&cfg.PollInterval, "p", cfg.PollInterval, "Poll interval")
 	flags.StringVar(&cfg.Key, "k", cfg.Key, "Hash signing key")
+	flags.StringVar(&cfg.CryptoKey, "crypto-key", cfg.CryptoKey, "Path to public key file")
 	flags.IntVar(&cfg.RateLimit, "l", cfg.RateLimit, "Maximum number of concurrent requests")
 
 	if err := flags.Parse(os.Args[1:]); err != nil {
@@ -78,6 +81,7 @@ func LoadServer() (ServerConfig, error) {
 	flags.BoolVar(&cfg.Restore, "r", cfg.Restore, "Restore metrics")
 	flags.StringVar(&cfg.DBAddress, "d", cfg.DBAddress, "Database address")
 	flags.StringVar(&cfg.Key, "k", cfg.Key, "Hash signing key")
+	flags.StringVar(&cfg.CryptoKey, "crypto-key", cfg.CryptoKey, "Path to private key file")
 	flags.StringVar(&cfg.AuditFile, "audit-file", cfg.AuditFile, "Audit log file path")
 	flags.StringVar(&cfg.AuditURL, "audit-url", cfg.AuditURL, "Audit log receiver URL")
 

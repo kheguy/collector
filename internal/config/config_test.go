@@ -77,6 +77,48 @@ func TestLoadServerAuditConfig(t *testing.T) {
 	}
 }
 
+func TestLoadCryptoKey(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+		flag    string
+		env     string
+		want    string
+	}{
+		{name: "agent default", command: "agent"},
+		{name: "agent flag", command: "agent", flag: "flag.pem", want: "flag.pem"},
+		{name: "agent environment overrides flag", command: "agent", flag: "flag.pem", env: "env.pem", want: "env.pem"},
+		{name: "server default", command: "server"},
+		{name: "server flag", command: "server", flag: "flag.pem", want: "flag.pem"},
+		{name: "server environment overrides flag", command: "server", flag: "flag.pem", env: "env.pem", want: "env.pem"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{tt.command}
+			if tt.flag != "" {
+				args = append(args, "-crypto-key="+tt.flag)
+			}
+			t.Cleanup(replaceArgs(args...))
+			t.Cleanup(unsetEnv("CRYPTO_KEY"))
+			if tt.env != "" {
+				t.Setenv("CRYPTO_KEY", tt.env)
+			}
+
+			var key string
+			if tt.command == "agent" {
+				cfg, err := LoadAgent()
+				require.NoError(t, err)
+				key = cfg.CryptoKey
+			} else {
+				cfg, err := LoadServer()
+				require.NoError(t, err)
+				key = cfg.CryptoKey
+			}
+			require.Equal(t, tt.want, key)
+		})
+	}
+}
+
 func TestLoadAgentReadsRateLimitFromFlag(t *testing.T) {
 	restoreArgs := replaceArgs("agent", "-l=3")
 	t.Cleanup(restoreArgs)
