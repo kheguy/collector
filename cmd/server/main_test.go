@@ -32,7 +32,7 @@ func TestRunRestoresAndSavesMetrics(t *testing.T) {
 	for key, value := range map[string]string{
 		"ADDRESS": address, "STORE_INTERVAL": "1", "RESTORE": "true",
 		"FILE_STORAGE_PATH": metricsPath, "DATABASE_DSN": "", "KEY": "", "CRYPTO_KEY": "",
-		"AUDIT_FILE": auditPath, "AUDIT_URL": "",
+		"AUDIT_FILE": auditPath, "AUDIT_URL": "", "CONFIG": "", "STORE_FILE": "",
 	} {
 		t.Setenv(key, value)
 	}

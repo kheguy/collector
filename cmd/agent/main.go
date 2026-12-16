@@ -49,8 +49,8 @@ func main() {
 
 	metricsAgent.Run(
 		ctx,
-		time.Duration(cfg.PollInterval)*time.Second,
-		time.Duration(cfg.ReportInterval)*time.Second,
+		time.Duration(cfg.PollInterval),
+		time.Duration(cfg.ReportInterval),
 		cfg.RateLimit,
 	)
 }

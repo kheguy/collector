@@ -105,7 +105,7 @@ func run(ctx context.Context) error {
 			saveWG.Add(1)
 			go func() {
 				defer saveWG.Done()
-				ticker := time.NewTicker(time.Duration(cfg.StoreInterval) * time.Second)
+				ticker := time.NewTicker(time.Duration(cfg.StoreInterval))
 				defer ticker.Stop()
 				for {
 					select {

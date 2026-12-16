@@ -8,6 +8,7 @@ import (
 )
 
 func TestLoadAgentReadsKeyFromFlag(t *testing.T) {
+	t.Setenv("CONFIG", "")
 	restoreArgs := replaceArgs("agent", "-k=flag-secret")
 	t.Cleanup(restoreArgs)
 	restoreKey := unsetEnv("KEY")
@@ -20,6 +21,7 @@ func TestLoadAgentReadsKeyFromFlag(t *testing.T) {
 }
 
 func TestLoadServerReadsKeyFromEnvironment(t *testing.T) {
+	t.Setenv("CONFIG", "")
 	restoreArgs := replaceArgs("server", "-k=flag-secret")
 	t.Cleanup(restoreArgs)
 	t.Setenv("KEY", "env-secret")
@@ -31,6 +33,7 @@ func TestLoadServerReadsKeyFromEnvironment(t *testing.T) {
 }
 
 func TestLoadServerAuditConfig(t *testing.T) {
+	t.Setenv("CONFIG", "")
 	tests := []struct {
 		name      string
 		args      []string
@@ -78,6 +81,7 @@ func TestLoadServerAuditConfig(t *testing.T) {
 }
 
 func TestLoadCryptoKey(t *testing.T) {
+	t.Setenv("CONFIG", "")
 	tests := []struct {
 		name    string
 		command string
@@ -120,6 +124,7 @@ func TestLoadCryptoKey(t *testing.T) {
 }
 
 func TestLoadAgentReadsRateLimitFromFlag(t *testing.T) {
+	t.Setenv("CONFIG", "")
 	restoreArgs := replaceArgs("agent", "-l=3")
 	t.Cleanup(restoreArgs)
 	restoreRateLimit := unsetEnv("RATE_LIMIT")
@@ -132,6 +137,7 @@ func TestLoadAgentReadsRateLimitFromFlag(t *testing.T) {
 }
 
 func TestLoadAgentReadsRateLimitFromEnvironment(t *testing.T) {
+	t.Setenv("CONFIG", "")
 	restoreArgs := replaceArgs("agent", "-l=3")
 	t.Cleanup(restoreArgs)
 	t.Setenv("RATE_LIMIT", "5")
@@ -143,6 +149,7 @@ func TestLoadAgentReadsRateLimitFromEnvironment(t *testing.T) {
 }
 
 func TestLoadAgentRejectsInvalidRateLimit(t *testing.T) {
+	t.Setenv("CONFIG", "")
 	restoreArgs := replaceArgs("agent", "-l=0")
 	t.Cleanup(restoreArgs)
 	restoreRateLimit := unsetEnv("RATE_LIMIT")
