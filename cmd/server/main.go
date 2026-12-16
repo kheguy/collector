@@ -16,6 +16,7 @@ import (
 	"github.com/kheguy/collector/internal/audit"
 	"github.com/kheguy/collector/internal/config"
 	"github.com/kheguy/collector/internal/database"
+	"github.com/kheguy/collector/internal/encryption"
 	"github.com/kheguy/collector/internal/handler"
 	"github.com/kheguy/collector/internal/middlewares"
 	"github.com/kheguy/collector/internal/repository"
@@ -44,6 +45,11 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("config loading error: %w", cfgErr)
 	}
 
+	privateKey, err := encryption.LoadPrivateKey(cfg.CryptoKey)
+	if err != nil {
+		return fmt.Errorf("private key loading error: %w", err)
+	}
+
 	renderer, tempErr := templates.MakeNewTemplateRenderer()
 	if tempErr != nil {
 		return fmt.Errorf("template loading error: %w", tempErr)
@@ -52,6 +58,7 @@ func run(ctx context.Context) error {
 	r := chi.NewRouter()
 	r.Use(middlewares.WithLogging)
 	r.Use(middlewares.WithSignature(cfg.Key))
+	r.Use(middlewares.WithDecryption(privateKey))
 	r.Use(middlewares.WithGzip)
 
 	var cancelSave context.CancelFunc = func() {}
