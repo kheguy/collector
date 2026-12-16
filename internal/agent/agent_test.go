@@ -36,7 +36,7 @@ func useTestSystemMetrics(t *testing.T, agent *Agent) {
 func TestNewAgent(t *testing.T) {
 	storage := repository.NewMemoryStorage()
 
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "")
+	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
 
 	assert.NotNil(t, agent)
 	assert.NotNil(t, agent.url)
@@ -46,7 +46,7 @@ func TestAgent_CollectRuntimeMetrics(t *testing.T) {
 	storage := repository.NewMemoryStorage()
 	ctx := context.Background()
 
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "")
+	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
 
 	err := agent.collectRuntimeMetrics(ctx)
 	assert.NoError(t, err)
@@ -101,7 +101,7 @@ func TestAgent_CollectCustomMetrics(t *testing.T) {
 	err := storage.Set(ctx, "PollCount", models.Counter, 5)
 	assert.NoError(t, err)
 
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "")
+	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
 
 	err = agent.collectCustomMetrics(ctx)
 	assert.NoError(t, err)
@@ -120,7 +120,7 @@ func TestAgent_CollectCustomMetrics_WithNoExistingPollCount(t *testing.T) {
 	storage := repository.NewMemoryStorage()
 	ctx := context.Background()
 
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "")
+	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
 
 	// Не устанавливаем PollCount заранее
 	err := agent.collectCustomMetrics(ctx)
@@ -136,7 +136,7 @@ func TestAgent_CollectMetrics(t *testing.T) {
 	storage := repository.NewMemoryStorage()
 	ctx := context.Background()
 
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "")
+	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
 
 	err := agent.collectMetrics(ctx)
 	assert.NoError(t, err)
@@ -162,7 +162,7 @@ func TestAgent_CollectMetrics(t *testing.T) {
 func TestAgent_RunStopsAfterContextCancellation(t *testing.T) {
 	storage := repository.NewMemoryStorage()
 
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "")
+	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
 	useTestSystemMetrics(t, agent)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -184,7 +184,7 @@ func TestAgent_RunStopsAfterContextCancellation(t *testing.T) {
 func TestAgent_RunCollectsMetrics(t *testing.T) {
 	storage := repository.NewMemoryStorage()
 
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "")
+	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
 	useTestSystemMetrics(t, agent)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -227,7 +227,7 @@ func TestAgent_SendMetricsBatchSuccess(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: http.NoBody}, nil
 	}).Once()
 
-	agent := NewAgent(storage, testAgentURL, client, "")
+	agent := NewAgent(storage, testAgentURL, client, "", nil)
 	require.NoError(t, agent.sendMetricsBatch(ctx, metrics))
 
 	delta, value := int64(3), 7.5
@@ -240,7 +240,7 @@ func TestAgent_SendMetricsBatchSuccess(t *testing.T) {
 func TestAgent_SendMetricsBatchEmpty(t *testing.T) {
 	client := mocks.NewMockHTTPClient(t)
 
-	agent := NewAgent(repository.NewMemoryStorage(), testAgentURL, client, "")
+	agent := NewAgent(repository.NewMemoryStorage(), testAgentURL, client, "", nil)
 	require.NoError(t, agent.sendMetricsBatch(context.Background(), nil))
 }
 
@@ -259,7 +259,7 @@ func TestAgent_SendMetricsBatchSignsRequest(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: http.NoBody}, nil
 	}).Once()
 
-	agent := NewAgent(storage, testAgentURL, client, key)
+	agent := NewAgent(storage, testAgentURL, client, key, nil)
 	require.NoError(t, agent.sendMetricsBatch(ctx, metrics))
 }
 
@@ -277,7 +277,7 @@ func TestAgent_SendWorkerRestoresMetricsAfterNon2xx(t *testing.T) {
 		}, nil,
 	).Once()
 
-	agent := NewAgent(storage, testAgentURL, client, "")
+	agent := NewAgent(storage, testAgentURL, client, "", nil)
 	jobs := make(chan map[string]interface{}, 1)
 	jobs <- metrics
 	close(jobs)
@@ -291,7 +291,7 @@ func TestAgent_SendWorkerRestoresMetricsAfterNon2xx(t *testing.T) {
 func TestAgent_CollectGopsutilMetrics(t *testing.T) {
 	ctx := context.Background()
 	storage := repository.NewMemoryStorage()
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "")
+	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
 	system := mocks.NewMockSystemMetrics(t)
 	system.EXPECT().VirtualMemory(ctx).Return(uint64(2048), uint64(1024), nil).Once()
 	system.EXPECT().CPUPercent(ctx).Return([]float64{12.5, 25}, nil).Once()
@@ -342,7 +342,7 @@ func TestAgent_RunLimitsConcurrentRequests(t *testing.T) {
 				return nil, req.Context().Err()
 			})
 
-			agent := NewAgent(storage, testAgentURL, client, "")
+			agent := NewAgent(storage, testAgentURL, client, "", nil)
 			useTestSystemMetrics(t, agent)
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
