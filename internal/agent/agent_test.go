@@ -159,43 +159,146 @@ func TestAgent_CollectMetrics(t *testing.T) {
 	assert.Contains(t, metrics, "HeapAlloc")
 }
 
-func TestAgent_RunStopsAfterContextCancellation(t *testing.T) {
+func TestAgent_RunDrainsQueueAndFlushesMetrics(t *testing.T) {
 	storage := repository.NewMemoryStorage()
+	require.NoError(t, storage.Set(context.Background(), "requests", models.Counter, 1))
+	requestStarted := make(chan struct{})
+	releaseCtx, release := context.WithCancel(context.Background())
 
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
-	useTestSystemMetrics(t, agent)
+	var requests int
+	var received int64
+	client := testHTTPClient(t)
+	client.EXPECT().Do(mock.Anything).RunAndReturn(func(req *http.Request) (*http.Response, error) {
+		assert.NoError(t, req.Context().Err())
+		reader, err := gzip.NewReader(req.Body)
+		require.NoError(t, err)
+		defer reader.Close()
+		var batch []models.Metrics
+		require.NoError(t, json.NewDecoder(reader).Decode(&batch))
+		for _, metric := range batch {
+			received += *metric.Delta
+		}
+		requests++
+		if requests == 1 {
+			close(requestStarted)
+			<-releaseCtx.Done()
+			assert.NoError(t, req.Context().Err())
+		}
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: http.NoBody}, nil
+	}).Times(3)
+	agent := NewAgent(storage, testAgentURL, client, "", nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	var runErr error
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		release()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("Run did not stop during cleanup")
+		}
+	})
 	go func() {
-		agent.Run(ctx, 2*time.Millisecond, 10*time.Millisecond, 1)
+		runErr = agent.Run(ctx, time.Hour, time.Millisecond, 1)
 		close(done)
 	}()
-	time.Sleep(5 * time.Millisecond)
+	select {
+	case <-requestStarted:
+	case <-time.After(time.Second):
+		t.Fatal("request should start")
+	}
+	for _, value := range []int{2, 4} {
+		require.NoError(t, storage.Set(context.Background(), "requests", models.Counter, value))
+		require.Eventually(t, func() bool {
+			metric, err := storage.Get(context.Background(), "requests")
+			return err == nil && metric == nil
+		}, time.Second, time.Millisecond)
+	}
 	cancel()
+	select {
+	case <-done:
+		t.Fatal("Run should wait for the pending request")
+	default:
+	}
+	release()
 
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("Run should stop after context cancellation")
+		t.Fatal("Run should stop after sending queued and remaining metrics")
 	}
+	require.NoError(t, runErr)
+	assert.Equal(t, int64(7), received)
+	metrics, err := storage.GetAll(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, metrics)
 }
 
-func TestAgent_RunCollectsMetrics(t *testing.T) {
+func TestAgent_RunWaitsForCollectionAndRestoresMetrics(t *testing.T) {
 	storage := repository.NewMemoryStorage()
+	collectionStarted := make(chan struct{})
+	releaseCtx, release := context.WithCancel(context.Background())
 
-	agent := NewAgent(storage, testAgentURL, testHTTPClient(t), "", nil)
-	useTestSystemMetrics(t, agent)
+	client := testHTTPClient(t)
+	client.EXPECT().Do(mock.Anything).RunAndReturn(func(req *http.Request) (*http.Response, error) {
+		assert.NoError(t, req.Context().Err())
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Status:     "500 Internal Server Error",
+			Body:       http.NoBody,
+		}, nil
+	}).Once()
+	agent := NewAgent(storage, testAgentURL, client, "", nil)
+	system := mocks.NewMockSystemMetrics(t)
+	system.EXPECT().VirtualMemory(mock.Anything).Return(uint64(1024), uint64(512), nil).Once()
+	system.EXPECT().CPUPercent(mock.Anything).RunAndReturn(func(ctx context.Context) ([]float64, error) {
+		close(collectionStarted)
+		<-releaseCtx.Done()
+		assert.NoError(t, ctx.Err())
+		return []float64{12.5}, nil
+	}).Once()
+	agent.system = system
 
 	ctx, cancel := context.WithCancel(context.Background())
+	var runErr error
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		release()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("Run did not stop during cleanup")
+		}
+	})
 	go func() {
-		agent.Run(ctx, 2*time.Millisecond, 10*time.Millisecond, 1)
+		runErr = agent.Run(ctx, time.Millisecond, time.Hour, 1)
 		close(done)
 	}()
-	time.Sleep(5 * time.Millisecond)
+	select {
+	case <-collectionStarted:
+	case <-time.After(time.Second):
+		t.Fatal("collection should start")
+	}
+	require.Eventually(t, func() bool {
+		pollCount, err := storage.Get(context.Background(), "PollCount")
+		return err == nil && pollCount != nil
+	}, time.Second, time.Millisecond)
 	cancel()
-	<-done
+	select {
+	case <-done:
+		t.Fatal("Run should wait for the pending collection")
+	default:
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run should stop after the pending collection")
+	}
+	require.ErrorContains(t, runErr, "500 Internal Server Error")
 
 	metrics, err := storage.GetAll(context.Background())
 	assert.NoError(t, err)
@@ -204,6 +307,53 @@ func TestAgent_RunCollectsMetrics(t *testing.T) {
 	assert.Greater(t, metrics["PollCount"].(int), 0)
 	assert.Contains(t, metrics, "RandomValue")
 	assert.Contains(t, metrics, "Alloc")
+	assert.Equal(t, 12.5, metrics["CPUutilization1"])
+}
+
+func TestAgent_RunShutdownTimeoutRestoresMetrics(t *testing.T) {
+	storage := repository.NewMemoryStorage()
+	require.NoError(t, storage.Set(context.Background(), "temperature", models.Gauge, 7.5))
+	requestStarted := make(chan struct{})
+	client := testHTTPClient(t)
+	client.EXPECT().Do(mock.Anything).RunAndReturn(func(req *http.Request) (*http.Response, error) {
+		close(requestStarted)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}).Once()
+	agent := NewAgent(storage, testAgentURL, client, "", nil)
+	agent.shutdownTimeout = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var runErr error
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("Run did not stop during cleanup")
+		}
+	})
+	go func() {
+		runErr = agent.Run(ctx, time.Hour, time.Millisecond, 1)
+		close(done)
+	}()
+	select {
+	case <-requestStarted:
+	case <-time.After(time.Second):
+		t.Fatal("request should start")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run should stop after the shutdown timeout")
+	}
+	require.ErrorIs(t, runErr, context.Canceled)
+	require.ErrorContains(t, runErr, "agent shutdown timeout")
+	metric, err := storage.Get(context.Background(), "temperature")
+	require.NoError(t, err)
+	assert.Equal(t, 7.5, metric)
 }
 
 func TestAgent_SendMetricsBatchSuccess(t *testing.T) {
@@ -326,6 +476,7 @@ func TestAgent_RunLimitsConcurrentRequests(t *testing.T) {
 
 			var active atomic.Int32
 			var maximum atomic.Int32
+			releaseCtx, release := context.WithCancel(context.Background())
 			client := mocks.NewMockHTTPClient(t)
 			client.EXPECT().Do(mock.Anything).RunAndReturn(func(req *http.Request) (*http.Response, error) {
 				current := active.Add(1)
@@ -338,16 +489,27 @@ func TestAgent_RunLimitsConcurrentRequests(t *testing.T) {
 					}
 				}
 
-				<-req.Context().Done()
-				return nil, req.Context().Err()
+				<-releaseCtx.Done()
+				assert.NoError(t, req.Context().Err())
+				return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: http.NoBody}, nil
 			})
 
 			agent := NewAgent(storage, testAgentURL, client, "", nil)
 			useTestSystemMetrics(t, agent)
 			ctx, cancel := context.WithCancel(context.Background())
+			var runErr error
 			done := make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				release()
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					t.Error("Run did not stop during cleanup")
+				}
+			})
 			go func() {
-				agent.Run(ctx, time.Millisecond, time.Millisecond, tt.rateLimit)
+				runErr = agent.Run(ctx, time.Millisecond, time.Millisecond, tt.rateLimit)
 				close(done)
 			}()
 
@@ -357,11 +519,13 @@ func TestAgent_RunLimitsConcurrentRequests(t *testing.T) {
 			assert.LessOrEqual(t, maximum.Load(), tt.want)
 
 			cancel()
+			release()
 			select {
 			case <-done:
 			case <-time.After(time.Second):
 				t.Fatal("Run should stop after context cancellation")
 			}
+			require.NoError(t, runErr)
 		})
 	}
 }
