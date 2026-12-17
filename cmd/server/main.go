@@ -59,7 +59,9 @@ func run(ctx context.Context) (runErr error) {
 	r := chi.NewRouter()
 	r.Use(middlewares.WithLogging)
 	r.Use(middlewares.WithSignature(cfg.Key))
-	r.Use(middlewares.WithDecryption(privateKey))
+	if privateKey != nil {
+		r.Use(middlewares.WithDecryption(privateKey))
+	}
 	r.Use(middlewares.WithGzip)
 
 	var storage service.Storage

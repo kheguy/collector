@@ -95,7 +95,7 @@ func LoadServer() (ServerConfig, error) {
 	if err := loadConfig(flags, &cfg); err != nil {
 		return ServerConfig{}, err
 	}
-	if path := os.Getenv("STORE_FILE"); path != "" {
+	if path := os.Getenv("STORE_FILE"); path != "" && os.Getenv("FILE_STORAGE_PATH") == "" {
 		cfg.FileStoragePath = path
 	}
 	if err := env.Parse(&cfg); err != nil {
