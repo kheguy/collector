@@ -161,14 +161,10 @@ func TestLoadJSONConfigPriority(t *testing.T) {
 		require.Equal(t, "env-secret", cfg.Key)
 		require.Equal(t, "flag.jsonl", cfg.AuditFile)
 
-		t.Setenv("STORE_FILE", "env.json")
+		t.Setenv("FILE_STORAGE_PATH", "env.json")
 		cfg, err = LoadServer()
 		require.NoError(t, err)
 		require.Equal(t, "env.json", cfg.FileStoragePath)
-		t.Setenv("FILE_STORAGE_PATH", "legacy.json")
-		cfg, err = LoadServer()
-		require.NoError(t, err)
-		require.Equal(t, "legacy.json", cfg.FileStoragePath)
 	})
 }
 
@@ -208,7 +204,7 @@ func clearConfigEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		"CONFIG", "ADDRESS", "REPORT_INTERVAL", "POLL_INTERVAL", "KEY", "CRYPTO_KEY", "RATE_LIMIT",
-		"STORE_INTERVAL", "STORE_FILE", "FILE_STORAGE_PATH", "RESTORE", "DATABASE_DSN", "AUDIT_FILE", "AUDIT_URL",
+		"STORE_INTERVAL", "FILE_STORAGE_PATH", "RESTORE", "DATABASE_DSN", "AUDIT_FILE", "AUDIT_URL",
 	} {
 		t.Cleanup(unsetEnv(name))
 	}

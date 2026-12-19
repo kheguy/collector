@@ -43,6 +43,17 @@ go build -ldflags "$build_flags" -o cmd/agent/agent ./cmd/agent
 
 При запуске сервер и агент выводят эти значения, без флагов будет not available
 
+## RSA-ключи (PEM)
+
+Можно сгенерить так:
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out private.pem
+openssl pkey -in private.pem -pubout -out public.pem
+```
+
+Сервер получает `-crypto-key=private.pem`, агент `-crypto-key=public.pem`, вместо флага можно использовать `CRYPTO_KEY`
+
 ## Структура проекта
 
 Приведённая в этом репозитории структура проекта является рекомендуемой, но не обязательной.

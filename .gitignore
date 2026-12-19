@@ -12,6 +12,13 @@
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
 
+#local keys and configs
+*.pem
+*.key
+config.json
+config.*.json
+!config.example.json
+
 # Binaries
 cmd/agent/main
 cmd/agent/agent
