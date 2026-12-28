@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kheguy/collector/internal/compression"
+	"github.com/kheguy/collector/internal/encryption"
 	models "github.com/kheguy/collector/internal/model"
 	"github.com/kheguy/collector/internal/repository"
 	"github.com/kheguy/collector/internal/signature"
@@ -20,63 +22,94 @@ import (
 
 // Agent собирает метрики и отправляет их на сервер пакетами
 type Agent struct {
-	storage    *repository.MemoryStorage
-	url        string
-	key        string
-	httpClient HTTPClient
-	system     SystemMetrics
+	storage         *repository.MemoryStorage
+	url             string
+	key             string
+	publicKey       *rsa.PublicKey
+	httpClient      HTTPClient
+	system          SystemMetrics
+	shutdownTimeout time.Duration
 }
 
 // NewAgent создаёт агента для отправки метрик на указанный сервер
-func NewAgent(storage *repository.MemoryStorage, url string, httpClient HTTPClient, key string) *Agent {
+func NewAgent(storage *repository.MemoryStorage, url string, httpClient HTTPClient, key string, publicKey *rsa.PublicKey) *Agent {
 	return &Agent{
-		storage:    storage,
-		url:        url,
-		key:        key,
-		httpClient: NewRetryClient(httpClient),
-		system:     gopsutilMetrics{},
+		storage:         storage,
+		url:             url,
+		key:             key,
+		publicKey:       publicKey,
+		httpClient:      NewRetryClient(httpClient),
+		system:          gopsutilMetrics{},
+		shutdownTimeout: 10 * time.Second,
 	}
 }
 
-// Run запускает сбор и отправку метрик до отмены ctx
+// Run запускает сбор и отправку метрик
+// После отмены ctx завершает начатую работу и отправляет оставшиеся метрики
+// Возвращает ошибку при превышении времени завершения или неудачной последней отправке
 // rateLimit задаёт число обработчиков отправки, значения меньше единицы заменяются на 1
-func (a *Agent) Run(ctx context.Context, pollInterval time.Duration, reportInterval time.Duration, rateLimit int) {
+func (a *Agent) Run(ctx context.Context, pollInterval time.Duration, reportInterval time.Duration, rateLimit int) (runErr error) {
 	if rateLimit < 1 {
 		rateLimit = 1
 	}
 
+	workCtx, cancelWork := context.WithCancel(context.WithoutCancel(ctx))
 	jobs := make(chan map[string]interface{}, rateLimit)
-	var wg sync.WaitGroup
+	var collectWG sync.WaitGroup
+	var sendWG sync.WaitGroup
 
-	wg.Add(2)
+	collectWG.Add(2)
 	go func() {
-		defer wg.Done()
-		a.collectLoop(ctx, pollInterval, a.collectMetrics)
+		defer collectWG.Done()
+		a.collectLoop(ctx, workCtx, pollInterval, a.collectMetrics)
 	}()
 	go func() {
-		defer wg.Done()
-		a.collectLoop(ctx, pollInterval, a.collectGopsutilMetrics)
+		defer collectWG.Done()
+		a.collectLoop(ctx, workCtx, pollInterval, a.collectGopsutilMetrics)
 	}()
 
 	for range rateLimit {
-		wg.Add(1)
+		sendWG.Add(1)
 		go func() {
-			defer wg.Done()
-			a.sendWorker(ctx, jobs)
+			defer sendWG.Done()
+			a.sendWorker(workCtx, jobs)
 		}()
 	}
 
 	sendTicker := time.NewTicker(reportInterval)
 	defer func() {
 		sendTicker.Stop()
+		timer := time.AfterFunc(a.shutdownTimeout, cancelWork)
+		defer timer.Stop()
+		defer cancelWork()
+		collectWG.Wait()
 		close(jobs)
-		wg.Wait()
+		sendWG.Wait()
+		if err := workCtx.Err(); err != nil {
+			runErr = fmt.Errorf("agent shutdown timeout: %w", err)
+			return
+		}
+		metrics, err := a.storage.TakeAll(workCtx)
+		if err != nil {
+			runErr = err
+			return
+		}
+		if err := a.sendMetricsBatch(workCtx, metrics); err != nil {
+			a.restoreMetrics(metrics)
+			runErr = err
+		}
+		if err := workCtx.Err(); err != nil {
+			runErr = fmt.Errorf("agent shutdown timeout: %w", err)
+		}
 	}()
 
 	for {
 		select {
 		case <-sendTicker.C:
-			metrics, err := a.storage.TakeAll(ctx)
+			if ctx.Err() != nil {
+				return nil
+			}
+			metrics, err := a.storage.TakeAll(workCtx)
 			if err != nil {
 				log.Printf("Metrics read error: %v", err)
 				continue
@@ -88,16 +121,17 @@ func (a *Agent) Run(ctx context.Context, pollInterval time.Duration, reportInter
 			case jobs <- metrics:
 			case <-ctx.Done():
 				a.restoreMetrics(metrics)
-				return
+				return nil
 			}
 		case <-ctx.Done():
-			return
+			return nil
 		}
 	}
 }
 
 func (a *Agent) collectLoop(
-	ctx context.Context,
+	stopCtx context.Context,
+	workCtx context.Context,
 	interval time.Duration,
 	collect func(context.Context) error,
 ) {
@@ -107,10 +141,13 @@ func (a *Agent) collectLoop(
 	for {
 		select {
 		case <-ticker.C:
-			if err := collect(ctx); err != nil {
+			if stopCtx.Err() != nil {
+				return
+			}
+			if err := collect(workCtx); err != nil {
 				log.Printf("Metrics collection error: %v", err)
 			}
-		case <-ctx.Done():
+		case <-stopCtx.Done():
 			return
 		}
 	}
@@ -159,16 +196,22 @@ func (a *Agent) sendMetricsBatch(ctx context.Context, metrics map[string]interfa
 	if err != nil {
 		return err
 	}
-	compressedBody, err := compression.Compress(body)
+	body, err = compression.Compress(body)
 	if err != nil {
 		return err
+	}
+	if a.publicKey != nil {
+		body, err = encryption.Encrypt(body, a.publicKey)
+		if err != nil {
+			return err
+		}
 	}
 
 	req, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
 		fmt.Sprintf("%s/updates/", a.url),
-		bytes.NewReader(compressedBody),
+		bytes.NewReader(body),
 	)
 	if err != nil {
 		return err
@@ -177,8 +220,11 @@ func (a *Agent) sendMetricsBatch(ctx context.Context, metrics map[string]interfa
 	req.Header.Set("Content-Encoding", "gzip")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Encoding", "gzip")
+	if a.publicKey != nil {
+		req.Header.Set(encryption.Header, encryption.Algorithm)
+	}
 	if a.key != "" {
-		req.Header.Set(signature.Header, signature.Calculate(compressedBody, a.key))
+		req.Header.Set(signature.Header, signature.Calculate(body, a.key))
 	}
 
 	res, err := a.httpClient.Do(req)

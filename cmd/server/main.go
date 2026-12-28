@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os/signal"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/kheguy/collector/internal/audit"
 	"github.com/kheguy/collector/internal/config"
 	"github.com/kheguy/collector/internal/database"
+	"github.com/kheguy/collector/internal/encryption"
 	"github.com/kheguy/collector/internal/handler"
 	"github.com/kheguy/collector/internal/middlewares"
 	"github.com/kheguy/collector/internal/repository"
@@ -30,18 +32,23 @@ var buildCommit string = "N/A"
 func main() {
 	fmt.Printf("Build version: %s\nBuild date: %s\nBuild commit: %s\n", buildVersion, buildDate, buildCommit)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
 	defer stop()
 	if err := run(ctx); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context) error {
+func run(ctx context.Context) (runErr error) {
 	cfg, cfgErr := config.LoadServer()
 
 	if cfgErr != nil {
 		return fmt.Errorf("config loading error: %w", cfgErr)
+	}
+
+	privateKey, err := encryption.LoadPrivateKey(cfg.CryptoKey)
+	if err != nil {
+		return fmt.Errorf("private key loading error: %w", err)
 	}
 
 	renderer, tempErr := templates.MakeNewTemplateRenderer()
@@ -52,14 +59,11 @@ func run(ctx context.Context) error {
 	r := chi.NewRouter()
 	r.Use(middlewares.WithLogging)
 	r.Use(middlewares.WithSignature(cfg.Key))
+	if privateKey != nil {
+		r.Use(middlewares.WithDecryption(privateKey))
+	}
 	r.Use(middlewares.WithGzip)
 
-	var cancelSave context.CancelFunc = func() {}
-	var saveWG sync.WaitGroup
-	defer func() {
-		cancelSave()
-		saveWG.Wait()
-	}()
 	var storage service.Storage
 	var pinger handler.Pinger
 	if cfg.DBAddress != "" {
@@ -91,37 +95,41 @@ func run(ctx context.Context) error {
 			}
 		}
 
-		saveCtx, cancel := context.WithCancel(context.Background())
-		cancelSave = cancel
-
-		if cfg.StoreInterval > 0 {
-			saveWG.Add(1)
-			go func() {
-				defer saveWG.Done()
-				ticker := time.NewTicker(time.Duration(cfg.StoreInterval) * time.Second)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-ticker.C:
-						data, err := storage.GetAll(context.Background())
-						if err != nil {
-							log.Printf("Metrics save error: %v", err)
-						}
-						if err := fileProccessor.Save(data); err != nil {
-							log.Printf("Metrics save error: %v", err)
-						}
-					case <-saveCtx.Done():
-						data, err := storage.GetAll(context.Background())
-						if err != nil {
-							log.Printf("Final metrics save error: %v", err)
-						}
-						if err := fileProccessor.Save(data); err != nil {
-							log.Printf("Final metrics save error: %v", err)
-						}
-						return
-					}
+		if cfg.FileStoragePath != "" {
+			saveMetrics := func() error {
+				data, err := storage.GetAll(context.Background())
+				if err != nil {
+					return err
+				}
+				return fileProccessor.Save(data)
+			}
+			saveCtx, cancelSave := context.WithCancel(context.Background())
+			var saveWG sync.WaitGroup
+			defer func() {
+				cancelSave()
+				saveWG.Wait()
+				if err := saveMetrics(); err != nil {
+					runErr = errors.Join(runErr, fmt.Errorf("final metrics save error: %w", err))
 				}
 			}()
+			if cfg.StoreInterval > 0 {
+				saveWG.Add(1)
+				go func() {
+					defer saveWG.Done()
+					ticker := time.NewTicker(time.Duration(cfg.StoreInterval))
+					defer ticker.Stop()
+					for {
+						select {
+						case <-ticker.C:
+							if err := saveMetrics(); err != nil {
+								log.Printf("Metrics save error: %v", err)
+							}
+						case <-saveCtx.Done():
+							return
+						}
+					}
+				}()
+			}
 		}
 	}
 
@@ -160,9 +168,27 @@ func run(ctx context.Context) error {
 
 	r.Get(`/`, metricsHandler.HTMLListHandler)
 
+	requestCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+	var requestMu sync.Mutex
+	var requestWG sync.WaitGroup
 	server := &http.Server{
-		Addr:    cfg.Address,
-		Handler: r,
+		Addr: cfg.Address,
+		BaseContext: func(net.Listener) context.Context {
+			return requestCtx
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			requestMu.Lock()
+			if requestCtx.Err() != nil {
+				requestMu.Unlock()
+				http.Error(w, "Server is shutting down", http.StatusServiceUnavailable)
+				return
+			}
+			requestWG.Add(1)
+			requestMu.Unlock()
+			defer requestWG.Done()
+			r.ServeHTTP(w, req)
+		}),
 	}
 
 	serverErrors := make(chan error, 1)
@@ -177,14 +203,16 @@ func run(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelShutdown()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		log.Printf("Server shutdown error: %v", err)
-		if err := server.Close(); err != nil {
-			log.Printf("Server close error: %v", err)
-		}
+	shutdownErr := server.Shutdown(shutdownCtx)
+	requestMu.Lock()
+	cancelRequests()
+	requestMu.Unlock()
+	if shutdownErr != nil {
+		shutdownErr = errors.Join(shutdownErr, server.Close())
 	}
+	requestWG.Wait()
 	if serverErr == nil {
 		serverErr = <-serverErrors
 	}
@@ -196,7 +224,10 @@ func run(ctx context.Context) error {
 	}
 
 	if serverErr != nil && !errors.Is(serverErr, http.ErrServerClosed) {
-		return serverErr
+		runErr = serverErr
 	}
-	return nil
+	if shutdownErr != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("server shutdown error: %w", shutdownErr))
+	}
+	return runErr
 }
